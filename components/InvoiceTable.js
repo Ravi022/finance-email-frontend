@@ -6,7 +6,7 @@ import { ScrollTable, usePager } from './Pagination';
 
 const DATES = new Set(['documentDate', 'dueDate']);
 
-export default function InvoiceTable({ invoices, onOpen, showCustomer = true }) {
+export default function InvoiceTable({ invoices, onOpen, showCustomer = true, showPdfCol = false }) {
   const [sort, setSort] = useState(null);
   const rows = useMemo(() => {
     if (!sort) return invoices;
@@ -41,6 +41,7 @@ export default function InvoiceTable({ invoices, onOpen, showCustomer = true }) 
             <tr>
               {showCustomer && <Th k="customerName">Customer</Th>}
               <Th k="invoiceNo">Invoice No</Th>
+              {showPdfCol && <th title="Invoice PDF attached for reminder email">PDF</th>}
               <th>PO / SO</th>
               <Th k="documentDate">Doc date</Th>
               <Th k="dueDate">Due date</Th>
@@ -63,6 +64,11 @@ export default function InvoiceTable({ invoices, onOpen, showCustomer = true }) 
                   </td>
                 )}
                 <td className="mono">{i.invoiceNo}</td>
+                {showPdfCol && (
+                  <td title={i.hasFile ? 'PDF on file — will attach to reminder email' : 'No PDF uploaded'}>
+                    {i.hasFile ? '📎' : <span className="muted">—</span>}
+                  </td>
+                )}
                 <td>
                   {i.poNo || '-'}
                   <div className="muted small">{i.soNo || ''}</div>

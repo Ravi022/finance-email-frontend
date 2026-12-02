@@ -32,7 +32,7 @@ export default function Login() {
           <BrandLogo />
         </div>
         <h1>Receivables Desk</h1>
-        <p className="muted">Sign in to manage UK outstanding invoices, payments and reminder mail.</p>
+        <p className="muted">Sign in to manage outstanding invoices, payments and reminder mail (UK &amp; Seamless).</p>
         <form onSubmit={submit}>
           <Msg error={err} />
           <label>

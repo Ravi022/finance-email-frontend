@@ -1,23 +1,23 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { api } from '@/lib/api';
-import { dmy } from '@/lib/format';
+import { api, downloadFile } from '@/lib/api';
+import { dmy, dateTime } from '@/lib/format';
 import Shell, { Tabs, useAuth } from '@/components/Shell';
 import InvoiceTable from '@/components/InvoiceTable';
 import InvoiceModal from '@/components/InvoiceModal';
 import MailLogTable from '@/components/MailLogTable';
 import { Badge, Money, Msg, Stat } from '@/components/ui';
-import { gbp } from '@/lib/format';
+import { gbp, gbpTop } from '@/lib/format';
 import { ScrollTable, usePager } from '@/components/Pagination';
 import MailTemplateEditor from '@/components/MailTemplateEditor';
+import GlobalCc from '@/components/GlobalCc';
 
-export default function AdminPage() {
-  const user = useAuth('admin');
+function AdminBody() {
   const [tab, setTab] = useState('dashboard');
   const [openId, setOpenId] = useState(null);
   return (
-    <Shell user={user} title="Management overview">
+    <>
       <div className="page-head">
         <div>
           <h1>Receivables overview</h1>
@@ -25,75 +25,146 @@ export default function AdminPage() {
         </div>
       </div>
       <Tabs value={tab} onChange={setTab} tabs={[['dashboard', 'Dashboard'], ['customers', 'Customers'], ['invoices', 'All invoices'], ['mail', 'Mail log'], ['template', 'Mail template']]} />
-      {user && tab === 'dashboard' && <Dashboard onOpen={setOpenId} />}
-      {user && tab === 'customers' && <CustomerList />}
-      {user && tab === 'invoices' && <AllInvoices onOpen={(i) => setOpenId(i._id)} />}
-      {user && tab === 'mail' && <Mail />}
-      {user && tab === 'template' && <MailTemplateEditor />}
+      {tab === 'dashboard' && <Dashboard onOpen={setOpenId} />}
+      {tab === 'customers' && <CustomerList />}
+      {tab === 'invoices' && <AllInvoices onOpen={(i) => setOpenId(i._id)} />}
+      {tab === 'mail' && <Mail />}
+      {tab === 'template' && <MailTemplateEditor />}
       {openId && <InvoiceModal id={openId} canEdit={false} onClose={() => setOpenId(null)} />}
+    </>
+  );
+}
+
+export default function AdminPage() {
+  const user = useAuth('admin');
+  return (
+    <Shell user={user} title="Management overview">
+      {user && <AdminBody />}
     </Shell>
+  );
+}
+
+const BUCKET_COLORS = { 'Not due': '#4d8fc4', '1-30': '#e8b339', '31-60': '#e8832e', '61-90': '#d9534f', '90+': '#8e1b14' };
+const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
+
+function Donut({ buckets, total }) {
+  const R = 52, C = 2 * Math.PI * R;
+  let acc = 0;
+  return (
+    <svg viewBox="0 0 140 140" className="donut" role="img" aria-label="Outstanding by ageing bucket">
+      <circle cx="70" cy="70" r={R} fill="none" stroke="var(--gray-bg)" strokeWidth="18" />
+      {total > 0 && buckets.filter((b) => b.amount > 0).map((b) => {
+        const len = (b.amount / total) * C;
+        const el = <circle key={b.bucket} cx="70" cy="70" r={R} fill="none" stroke={BUCKET_COLORS[b.bucket]} strokeWidth="18"
+          strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-acc} transform="rotate(-90 70 70)" />;
+        acc += len;
+        return el;
+      })}
+      <text x="70" y="66" textAnchor="middle" className="donut-n">{buckets.reduce((s, b) => s + b.count, 0)}</text>
+      <text x="70" y="82" textAnchor="middle" className="donut-l">open invoices</text>
+    </svg>
+  );
+}
+
+function Kpi({ tone = '', label, value, sub, bar }) {
+  return (
+    <div className={`kpi ${tone}`}>
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value">{value}</div>
+      {bar != null && <div className="kpi-bar"><span style={{ width: `${Math.min(100, bar)}%` }} /></div>}
+      <div className="kpi-sub">{sub}</div>
+    </div>
   );
 }
 
 function Dashboard({ onOpen }) {
   const [d, setD] = useState(null);
+  const [logs, setLogs] = useState([]);
   const [err, setErr] = useState('');
-  useEffect(() => { api('/dashboard/summary').then(setD).catch((e) => setErr(e.message)); }, []);
+  useEffect(() => {
+    api('/dashboard/summary').then(setD).catch((e) => setErr(e.message));
+    api('/dashboard/mail-logs').then((l) => setLogs(l.slice(0, 6))).catch(() => {});
+  }, []);
   if (err) return <Msg error={err} />;
   if (!d) return <div className="muted">Loading…</div>;
   const t = d.totals;
-  const maxB = Math.max(1, ...d.buckets.map((b) => b.amount));
-  const barTone = { 'Not due': '', '1-30': '', '31-60': 'warn', '61-90': 'warn', '90+': 'bad' };
+  const bucketTotal = d.buckets.reduce((s, b) => s + b.amount, 0);
+  const maxCust = Math.max(1, ...d.topCustomers.map((c) => c.outstanding));
 
   return (
     <>
-      <div className="muted" style={{ marginBottom: 12 }}>
-        As of {dmy(d.asOf)} · Reminder mails {d.reminder.active ? 'active' : `start on ${dmy(d.reminder.startDate)}`}, at most one per customer every {d.reminder.intervalDays} days
+      <div className="dash-meta">
+        <span>As of <b>{dmy(d.asOf)}</b></span>
+        <Badge tone={d.reminder.active ? 'green' : 'amber'}>{d.reminder.active ? 'Reminders active' : `Reminders start ${dmy(d.reminder.startDate)}`}</Badge>
+        <span className="muted">max one mail per customer every {d.reminder.intervalDays} days</span>
       </div>
       {t.overdueCustomersWithoutEmail > 0 && <div className="banner">{t.overdueCustomersWithoutEmail} customer(s) with overdue invoices have no email address, so they will not receive reminders.</div>}
-      <div className="grid4">
-        <Stat label="Total outstanding" value={gbp(t.outstanding)} sub={`${t.openCount} open invoices`} />
-        <Stat label="Overdue" value={gbp(t.overdueAmount)} sub={`${t.overdueCount} invoices`} tone="red" />
-        <Stat label="Due in next 7 days" value={gbp(t.dueIn7.amount)} sub={`${t.dueIn7.count} invoices`} />
-        <Stat label="Due in next 30 days" value={gbp(t.dueIn30.amount)} sub={`${t.dueIn30.count} invoices`} />
-        <Stat label="Collected" value={gbp(t.totalPaid)} sub={`of ${gbp(t.totalInvoiced)} invoiced`} tone="green" />
-        <Stat label="Reminder mails (30 days)" value={t.mailsLast30Days} sub={`${t.customersWithoutEmail} of ${t.customers} customers have no email`} />
-        <Stat label="Amount missing" value={t.missingAmount} sub="invoices excluded from totals" />
+
+      <div className="kpi-grid">
+        <Kpi tone="navy" label="Total outstanding" value={gbpTop(t.outstanding)} sub={`${t.openCount} open invoices · ${t.customers} customers`} />
+        <Kpi tone="red" label="Overdue" value={gbpTop(t.overdueAmount)} bar={pct(t.overdueAmount, t.outstanding)} sub={`${pct(t.overdueAmount, t.outstanding)}% of outstanding · ${t.overdueCount} invoices`} />
+        <Kpi tone="green" label="Collected" value={gbpTop(t.totalPaid)} bar={pct(t.totalPaid, t.totalInvoiced)} sub={`${pct(t.totalPaid, t.totalInvoiced)}% of ${gbpTop(t.totalInvoiced)} invoiced`} />
+        <Kpi tone="blue" label="Reminders sent (30 days)" value={t.mailsLast30Days} sub={`${t.customers - t.customersWithoutEmail} of ${t.customers} customers reachable`} />
+      </div>
+      <div className="mini-grid">
+        <div className="mini"><span className="muted">Due in 7 days</span><b>{gbpTop(t.dueIn7.amount)}</b><span className="muted small">{t.dueIn7.count} invoices</span></div>
+        <div className="mini"><span className="muted">Due in 30 days</span><b>{gbpTop(t.dueIn30.amount)}</b><span className="muted small">{t.dueIn30.count} invoices</span></div>
+        <div className="mini"><span className="muted">Amount missing</span><b>{t.missingAmount}</b><span className="muted small">excluded from totals</span></div>
+        <div className="mini"><span className="muted">No email on file</span><b>{t.customersWithoutEmail}</b><span className="muted small">customers</span></div>
       </div>
 
       <div className="cols2" style={{ marginTop: 16 }}>
         <div className="card">
-          <h2>Overdue ageing</h2>
-          <div className="bars">
-            {d.buckets.map((b) => (
-              <div className="bar-row" key={b.bucket}>
-                <span>{b.bucket === 'Not due' ? 'Not due' : `${b.bucket} d`}</span>
-                <div className="bar-track"><div className={`bar-fill ${barTone[b.bucket]}`} style={{ width: `${(b.amount / maxB) * 100}%` }} /></div>
-                <span className="r num">{gbp(b.amount)} <span className="muted small">({b.count})</span></span>
-              </div>
-            ))}
+          <h2>Outstanding by ageing</h2>
+          <div className="donut-wrap">
+            <Donut buckets={d.buckets} total={bucketTotal} />
+            <div className="legend">
+              {d.buckets.map((b) => (
+                <div className="legend-row" key={b.bucket}>
+                  <i style={{ background: BUCKET_COLORS[b.bucket] }} />
+                  <span>{b.bucket === 'Not due' ? 'Not due' : `${b.bucket} days overdue`}</span>
+                  <span className="num r"><b>{gbpTop(b.amount)}</b> <span className="muted small">{pct(b.amount, bucketTotal)}% · {b.count}</span></span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
         <div className="card">
           <h2>Falling due soon</h2>
-          {d.upcoming.length === 0 ? <div className="muted">Nothing due.</div> : d.upcoming.map((u) => (
+          {d.upcoming.length === 0 ? <div className="empty">Nothing due.</div> : d.upcoming.slice(0, 7).map((u) => (
             <div key={u._id} className="row between due-row" onClick={() => onOpen(u._id)}>
               <span>{u.customerName}<span className="muted small"> · {u.invoiceNo}</span></span>
-              <span><Money v={u.outstanding} /> <Badge tone="blue">{u.daysToDue === 0 ? 'today' : `${u.daysToDue}d`}</Badge></span>
+              <span><span className="num">{gbpTop(u.outstanding)}</span> <Badge tone="blue">{u.daysToDue === 0 ? 'today' : `${u.daysToDue}d`}</Badge></span>
             </div>
           ))}
         </div>
       </div>
 
-      <h2 style={{ marginTop: 20 }}>Top customers by outstanding</h2>
-      <div className="table-wrap"><table>
-        <thead><tr><th>Customer</th><th className="r">Open invoices</th><th className="r">Outstanding</th><th className="r">Overdue</th></tr></thead>
-        <tbody>{d.topCustomers.map((c) => (
-          <tr key={c.code}>
-            <td><Link href={`/admin/customers/${c.code}`}>{c.name}</Link> <span className="muted small">{c.code}</span></td>
-            <td className="r">{c.invoices}</td><td className="r"><Money v={c.outstanding} /></td><td className="r"><Money v={c.overdue} /></td>
-          </tr>))}</tbody>
-      </table></div>
+      <div className="cols2" style={{ marginTop: 16 }}>
+        <div className="card">
+          <h2>Top customers by outstanding</h2>
+          {d.topCustomers.length === 0 ? <div className="empty">No open invoices.</div> : d.topCustomers.map((c) => (
+            <div className="cust-row" key={c.code}>
+              <div className="row between">
+                <span><Link href={`/admin/customers/${c.code}`}>{c.name}</Link> <span className="muted small">{c.code} · {c.invoices} inv</span></span>
+                <span className="num"><b>{gbpTop(c.outstanding)}</b>{c.overdue > 0 && <span className="small" style={{ color: 'var(--red)' }}> · {gbpTop(c.overdue)} overdue</span>}</span>
+              </div>
+              <div className="cust-bar" style={{ width: `${(c.outstanding / maxCust) * 100}%` }}>
+                <span style={{ width: `${pct(c.overdue, c.outstanding)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="card">
+          <h2>Recent reminder activity</h2>
+          {logs.length === 0 ? <div className="empty">No reminders sent yet.</div> : logs.map((l) => (
+            <div key={l._id} className="row between due-row" style={{ cursor: 'default' }}>
+              <span>{l.customerName}<div className="muted small">{dateTime(l.createdAt)} · {l.to}</div></span>
+              <span className="r"><span className="num">{gbpTop(l.totalDue)}</span><div><Badge tone={l.status === 'failed' ? 'red' : l.status === 'sent' ? 'green' : 'gray'}>{l.status}</Badge></div></span>
+            </div>
+          ))}
+        </div>
+      </div>
     </>
   );
 }
@@ -102,12 +173,14 @@ function CustomerList() {
   const [list, setList] = useState([]);
   const [q, setQ] = useState('');
   const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
   useEffect(() => { api('/customers').then(setList).catch((e) => setErr(e.message)); }, []);
   const shown = list.filter((c) => `${c.name} ${c.code}`.toLowerCase().includes(q.toLowerCase()));
   const pager = usePager(shown);
   return (
     <>
-      <Msg error={err} />
+      <Msg error={err} ok={ok} />
+      <GlobalCc onMsg={(e, o) => { setErr(e); setOk(o); }} />
       <div className="toolbar"><input className="grow" placeholder="Search customer…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <ScrollTable pager={pager} noun="customers"><table>
         <thead><tr><th>Customer</th><th>Email</th><th className="r">Invoices</th><th className="r">Outstanding</th><th className="r">Overdue</th><th className="r">Max overdue</th><th>Reminders</th></tr></thead>
@@ -130,6 +203,7 @@ function AllInvoices({ onOpen }) {
   const [status, setStatus] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => {
       const p = new URLSearchParams();
@@ -140,6 +214,15 @@ function AllInvoices({ onOpen }) {
     }, 200);
     return () => clearTimeout(t);
   }, [q, status, overdue]);
+  async function exportExcel() {
+    setBusy(true); setErr('');
+    const p = new URLSearchParams({ format: 'xlsx' });
+    if (q) p.set('q', q);
+    if (status) p.set('status', status);
+    if (overdue) p.set('overdue', '1');
+    try { await downloadFile(`/invoices/export?${p}`, 'invoices.xlsx'); } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
   return (
     <>
       <Msg error={err} />
@@ -150,6 +233,8 @@ function AllInvoices({ onOpen }) {
           <option value="Paid">Paid</option><option value="AmountMissing">Amount missing</option>
         </select>
         <label className="check"><input type="checkbox" checked={overdue} onChange={(e) => setOverdue(e.target.checked)} /> Overdue only</label>
+        <span className="muted">{list.length} invoices</span>
+        <button className="btn" disabled={busy || !list.length} onClick={exportExcel} title="Downloads the invoices matching the current search and filters">{busy ? 'Exporting…' : '⬇ Export Excel'}</button>
       </div>
       <InvoiceTable invoices={list} onOpen={onOpen} />
     </>

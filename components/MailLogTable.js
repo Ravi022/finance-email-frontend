@@ -11,13 +11,14 @@ export default function MailLogTable({ logs }) {
   return (
     <ScrollTable pager={pager} noun="mails">
         <table>
-          <thead><tr><th>When</th><th>Customer</th><th>To</th><th>Invoices</th><th className="r">Total due</th><th>Trigger</th><th>Status</th></tr></thead>
+          <thead><tr><th>When</th><th>Customer</th><th>To</th><th>CC</th><th>Invoices</th><th className="r">Total due</th><th>Trigger</th><th>Status</th></tr></thead>
           <tbody>
             {pager.slice.map((l) => (
               <tr key={l._id}>
                 <td>{dateTime(l.createdAt)}</td>
                 <td>{l.customerName}<div className="muted small">{l.customerCode}</div></td>
                 <td>{l.to}</td>
+                <td className="wrap">{l.cc || <span className="muted">-</span>}</td>
                 <td className="wrap">{l.invoiceNos.join(', ')}</td>
                 <td className="r"><Money v={l.totalDue} /></td>
                 <td>{l.trigger}</td>

@@ -11,23 +11,23 @@ import MailLogTable from '@/components/MailLogTable';
 import { Badge, Msg, Stat } from '@/components/ui';
 import { gbp } from '@/lib/format';
 
-export default function CustomerDrilldown() {
-  const user = useAuth('admin');
-  const { code } = useParams();
+function CustomerBody({ code }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [openId, setOpenId] = useState(null);
   const [show, setShow] = useState('open');
 
   useEffect(() => {
-    if (user) api(`/customers/${encodeURIComponent(code)}`).then(setD).catch((e) => setErr(e.message));
-  }, [user, code]);
+    api(`/customers/${encodeURIComponent(code)}`).then(setD).catch((e) => setErr(e.message));
+  }, [code]);
 
-  const invoices = d ? d.invoices.filter((i) => (show === 'open' ? i.outstanding > 0 && i.amount > 0 : show === 'paid' ? i.paymentStatus === 'Paid' : true)) : [];
+  const invoices = d
+    ? d.invoices.filter((i) => (show === 'open' ? i.outstanding > 0 && i.amount > 0 : show === 'paid' ? i.paymentStatus === 'Paid' : true))
+    : [];
   const c = d?.customer;
 
   return (
-    <Shell user={user} title="Management overview">
+    <>
       <Link href="/admin">← Back to dashboard</Link>
       <Msg error={err} />
       {c && (
@@ -57,6 +57,17 @@ export default function CustomerDrilldown() {
         </>
       )}
       {openId && <InvoiceModal id={openId} canEdit={false} onClose={() => setOpenId(null)} />}
+    </>
+  );
+}
+
+export default function CustomerDrilldown() {
+  const user = useAuth('admin');
+  const { code } = useParams();
+
+  return (
+    <Shell user={user} title="Management overview">
+      {user && <CustomerBody code={code} />}
     </Shell>
   );
 }

@@ -1,7 +1,7 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
-import { api } from '@/lib/api';
-import { dateTime, dmy, ymd } from '@/lib/format';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, downloadFile, getActiveCompany } from '@/lib/api';
+import { baseCurrencyCode, dateTime, dmy, ymd } from '@/lib/format';
 import Shell, { Tabs, useAuth } from '@/components/Shell';
 import InvoiceTable from '@/components/InvoiceTable';
 import InvoiceModal from '@/components/InvoiceModal';
@@ -9,13 +9,15 @@ import MailLogTable from '@/components/MailLogTable';
 import { Badge, Modal, Money, Msg } from '@/components/ui';
 import { ScrollTable, usePager } from '@/components/Pagination';
 import MailTemplateEditor from '@/components/MailTemplateEditor';
+import GlobalCc from '@/components/GlobalCc';
 
 export default function FinancePage() {
   const user = useAuth('finance');
   const [tab, setTab] = useState('invoices');
-  const [modal, setModal] = useState(null); // 'new' | 'import' | {id}
+  const [modal, setModal] = useState(null); // 'new' | 'import' | 'pdfs' | {id}
   const [version, setVersion] = useState(0);
   const refresh = () => setVersion((v) => v + 1);
+  const isUk = (user?.company || getActiveCompany()) === 'uk';
 
   return (
     <Shell user={user} title="Collections workspace">
@@ -25,24 +27,159 @@ export default function FinancePage() {
           <p className="page-lead">Record invoices, apply receipts and keep customer reminder emails up to date.</p>
         </div>
         <div className="row page-actions">
-          <button className="btn" onClick={() => setModal('import')}>Import Excel</button>
+          <ImportExportMenu
+            isUk={isUk}
+            onImport={() => setModal('import')}
+            onExport={() => setModal('export')}
+            onUploadPdfs={() => setModal('pdfs')}
+          />
           <button className="btn primary" onClick={() => setModal('new')}>+ New invoice</button>
         </div>
       </div>
       <Tabs value={tab} onChange={setTab} tabs={[['invoices', 'Invoices'], ['customers', 'Customers & emails'], ['reminders', 'Reminders'], ['template', 'Mail template']]} />
-      {user && tab === 'invoices' && <Invoices version={version} onOpen={(i) => setModal({ id: i._id })} />}
+      {user && tab === 'invoices' && <Invoices version={version} onOpen={(i) => setModal({ id: i._id })} showPdfCol={isUk} />}
       {user && tab === 'customers' && <Customers version={version} />}
       {user && tab === 'reminders' && <Reminders version={version} />}
       {user && tab === 'template' && <MailTemplateEditor />}
 
       {modal === 'new' && <NewInvoice onClose={() => setModal(null)} onSaved={(inv) => { refresh(); setModal({ id: inv._id }); }} />}
       {modal === 'import' && <ImportExcel onClose={() => setModal(null)} onDone={refresh} />}
+      {modal === 'pdfs' && isUk && <UploadInvoicePdfs onClose={() => setModal(null)} onDone={refresh} />}
+      {modal === 'export' && <ExportInvoices onClose={() => setModal(null)} />}
       {modal?.id && <InvoiceModal id={modal.id} canEdit onClose={() => setModal(null)} onChanged={refresh} />}
     </Shell>
   );
 }
 
-function Invoices({ version, onOpen }) {
+function ImportExportMenu({ isUk, onImport, onExport, onUploadPdfs }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    const h = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false);
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, []);
+  const pick = (fn) => () => { setOpen(false); fn(); };
+  return (
+    <div ref={ref} style={{ position: 'relative', display: 'inline-block' }}>
+      <button className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>Import / Export ▾</button>
+      {open && (
+        <div role="menu" className="card" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4, minWidth: 220, zIndex: 20, padding: 4, display: 'flex', flexDirection: 'column' }}>
+          <button role="menuitem" className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={pick(onImport)}>⬆ Import Excel</button>
+          {isUk && (
+            <button role="menuitem" className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={pick(onUploadPdfs)}>
+              📎 Upload invoice PDFs (UK)
+            </button>
+          )}
+          <button role="menuitem" className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={pick(onExport)}>⬇ Export…</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UploadInvoicePdfs({ onClose, onDone }) {
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  async function upload(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setBusy(true); setErr(''); setOk(''); setResult(null);
+    const form = new FormData();
+    for (const f of files) form.append('files', f);
+    try {
+      const r = await api('/invoices/import/pdfs', { method: 'POST', form });
+      setResult(r);
+      const parts = [];
+      if (r.uploaded) parts.push(`${r.uploaded} new`);
+      if (r.replaced) parts.push(`${r.replaced} replaced`);
+      setOk(parts.length ? `Linked ${parts.join(', ')} PDF(s) to UK invoices.` : 'No PDFs linked.');
+      onDone();
+    } catch (e) {
+      setErr(e.message);
+    }
+    setBusy(false);
+  }
+
+  return (
+    <Modal title="Upload invoice PDFs (UK)" onClose={onClose}>
+      <p className="muted">
+        Select one or more PDF files. Each file name <b>must match the invoice number</b>
+        {' '}(e.g. <span className="mono">9100369332.pdf</span>). Matched files are stored on that invoice and attached automatically when reminder email is sent.
+      </p>
+      <Msg error={err} ok={ok} />
+      <input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={(e) => upload(e.target.files)} />
+      {busy && <div className="muted">Uploading…</div>}
+      {result?.unmatched?.length > 0 && (
+        <div className="muted small" style={{ marginTop: 10 }}>
+          Unmatched (no UK invoice with that number): {result.unmatched.join(', ')}
+        </div>
+      )}
+      {result?.errors?.length > 0 && (
+        <div className="muted small" style={{ marginTop: 6, color: 'var(--red)' }}>
+          {result.errors.join(' · ')}
+        </div>
+      )}
+      <div className="row" style={{ marginTop: 12 }}>
+        <button type="button" className="btn" onClick={onClose}>Close</button>
+      </div>
+    </Modal>
+  );
+}
+
+const EXPORT_FORMATS = [
+  ['xlsx', 'Excel (.xlsx)', 'Recommended - always available'],
+  ['csv', 'CSV (.csv)', 'Plain text, opens anywhere'],
+  ['json', 'JSON (.json)', 'For other systems'],
+  ['pdf', 'PDF', 'Opens the print dialog - choose “Save as PDF”'],
+];
+
+function ExportInvoices({ onClose }) {
+  const [format, setFormat] = useState('xlsx');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function go() {
+    setBusy(true); setErr('');
+    try {
+      if (format === 'pdf') await exportPdf();
+      else await downloadFile(`/invoices/export?format=${format}`, `invoices.${format}`);
+      onClose();
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+  return (
+    <Modal title="Export invoices" onClose={onClose}>
+      <p className="muted">Choose a format. All invoices are exported (use Excel if unsure).</p>
+      <Msg error={err} />
+      {EXPORT_FORMATS.map(([v, label, hint]) => (
+        <label key={v} className="check" style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
+          <input type="radio" name="fmt" checked={format === v} onChange={() => setFormat(v)} />
+          <span><b>{label}</b> <span className="muted">- {hint}</span></span>
+        </label>
+      ))}
+      <button className="btn primary" disabled={busy} onClick={go}>{busy ? 'Exporting…' : 'Export'}</button>
+    </Modal>
+  );
+}
+
+async function exportPdf() {
+  const list = await api('/invoices');
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const n = (v) => Number(v || 0).toFixed(2);
+  const body = list.map((i) => `<tr><td>${esc(i.customerName)}</td><td>${esc(i.invoiceNo)}</td><td>${esc(i.poNo)}</td><td>${esc(dmy(i.documentDate))}</td><td>${esc(dmy(i.dueDate))}</td><td class="r">${i.overdueDays}</td><td class="r">${n(i.amount)}</td><td class="r">${n(i.amountPaid)}</td><td class="r">${n(i.outstanding)}</td><td>${esc(i.paymentStatus)}</td></tr>`).join('');
+  const w = window.open('', '_blank');
+  if (!w) throw new Error('Pop-up blocked - allow pop-ups to export PDF');
+  w.document.write(`<!doctype html><title>Invoices</title><style>body{font:11px sans-serif}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:3px 5px;text-align:left}.r{text-align:right}th{background:#eee}@page{size:landscape}</style><h2>Invoices - ${esc(dmy(new Date()))}</h2><table><thead><tr><th>Customer</th><th>Invoice</th><th>PO</th><th>Doc date</th><th>Due date</th><th>Overdue</th><th>Amount</th><th>Paid</th><th>Outstanding</th><th>Status</th></tr></thead><tbody>${body}</tbody></table>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
+}
+
+function Invoices({ version, onOpen, showPdfCol = false }) {
   const [list, setList] = useState([]);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
@@ -73,7 +210,7 @@ function Invoices({ version, onOpen }) {
         <label className="check"><input type="checkbox" checked={overdue} onChange={(e) => setOverdue(e.target.checked)} /> Overdue only</label>
         <span className="muted">{list.length} invoices · outstanding <b><Money v={total} /></b></span>
       </div>
-      <InvoiceTable invoices={list} onOpen={onOpen} />
+      <InvoiceTable invoices={list} onOpen={onOpen} showPdfCol={showPdfCol} />
     </>
   );
 }
@@ -102,28 +239,38 @@ function Customers({ version }) {
   return (
     <>
       <Msg error={err} ok={ok} />
+      <GlobalCc onMsg={(e, o) => { setErr(e); setOk(o); }} />
       <div className="row between" style={{ marginBottom: 12 }}>
         <div className="muted">Reminder mails go to the address below. Customers without an email are skipped.</div>
         <button className="btn" onClick={() => setAdding(true)}>+ Add customer</button>
       </div>
       <ScrollTable pager={pager} noun="customers">
-        <table>
+        <table className="cards-m">
           <thead><tr><th>Code</th><th>Customer</th><th>Email (comma separated for several)</th><th className="r">Outstanding</th><th className="r">Overdue</th><th>Reminders</th><th>Last reminder</th></tr></thead>
           <tbody>
             {pager.slice.map((c) => {
               const draft = drafts[c.code];
+              const changed = (x) => drafts[x.code] !== undefined && drafts[x.code].trim() !== (x.email || '');
               return (
                 <tr key={c.code}>
-                  <td className="mono">{c.code}</td><td>{c.name}</td>
-                  <td>
-                    <div className="row">
-                      <input className="grow" type="text" placeholder="accounts@customer.com" value={draft ?? c.email} onChange={(e) => setDrafts({ ...drafts, [c.code]: e.target.value })} />
-                      {draft !== undefined && draft !== c.email && <button className="btn primary" onClick={() => save(c, { email: draft })}>Save</button>}
+                  <td className="mono cm-code" data-label="Code">{c.code}</td><td className="cm-name" data-label="Customer">{c.name}</td>
+                  <td className="cm-email" data-label="Email">
+                    <div className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
+                      <input
+                        className="grow"
+                        style={{ minWidth: 220 }}
+                        type="text"
+                        placeholder="accounts@customer.com"
+                        value={draft ?? c.email}
+                        onChange={(e) => setDrafts({ ...drafts, [c.code]: e.target.value })}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && changed(c)) save(c, { email: draft.trim() }); }}
+                      />
+                      <button className="btn primary" disabled={!changed(c)} onClick={() => save(c, { email: draft.trim() })}>Save</button>
                     </div>
                   </td>
-                  <td className="r"><Money v={c.outstanding} /></td><td className="r"><Money v={c.overdueAmount} /></td>
-                  <td><label className="check"><input type="checkbox" checked={c.reminderEnabled} onChange={(e) => save(c, { reminderEnabled: e.target.checked })} />{c.reminderEnabled ? 'On' : 'Off'}</label></td>
-                  <td className="muted">{c.lastReminderAt ? dateTime(c.lastReminderAt) : '-'}</td>
+                  <td className="r" data-label="Outstanding"><Money v={c.outstanding} /></td><td className="r" data-label="Overdue"><Money v={c.overdueAmount} /></td>
+                  <td data-label="Reminders"><label className="check"><input type="checkbox" checked={c.reminderEnabled} onChange={(e) => save(c, { reminderEnabled: e.target.checked })} />{c.reminderEnabled ? 'On' : 'Off'}</label></td>
+                  <td className="muted" data-label="Last reminder">{c.lastReminderAt ? dateTime(c.lastReminderAt) : '-'}</td>
                 </tr>
               );
             })}
@@ -185,7 +332,7 @@ function NewInvoice({ onClose, onSaved }) {
           <label>SO no<input value={f.soNo} onChange={set('soNo')} /></label>
           <label>Document date<input type="date" required value={f.documentDate} onChange={set('documentDate')} /></label>
           <label>Credit period (days)<input type="number" min="0" required value={f.creditPeriod} onChange={set('creditPeriod')} /></label>
-          <label>Amount (GBP)<input type="number" step="0.01" min="0.01" required value={f.amount} onChange={set('amount')} /></label>
+          <label>Amount ({baseCurrencyCode()})<input type="number" step="0.01" min="0.01" required value={f.amount} onChange={set('amount')} /></label>
         </div>
         <label>Remarks<input value={f.remarks} onChange={set('remarks')} /></label>
         {due && <div className="muted">Due date: <b>{dmy(due)}</b>. Reminders start once it is overdue.</div>}
@@ -209,7 +356,7 @@ function ImportExcel({ onClose, onDone }) {
   }
   return (
     <Modal title="Import outstanding report" onClose={onClose}>
-      <p className="muted">Upload the “UK OS” workbook (.xlsx). Existing invoice numbers are left untouched, so payments you recorded are never overwritten.</p>
+      <p className="muted">Upload the outstanding OS workbook (.xlsx) for your company. Existing invoice numbers are left untouched, so payments you recorded are never overwritten.</p>
       <Msg error={err} />
       <input type="file" accept=".xlsx,.xls" disabled={busy} onChange={(e) => upload(e.target.files[0])} />
       {busy && <div className="muted">Importing…</div>}
